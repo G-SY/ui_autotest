@@ -1,0 +1,26 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# ---------- 运行产物（含登录态 / 发布密码 / 内部地址，禁止入库）----------
+logs/
+report/
+output/
+screenshots/
+traces/
+diagnostics/
+certification/
+
+# ---------- 环境配置（可能含真实账号密码与内网地址）----------
+# 只保留模板与离线 mock 配置，其余 <env>.yaml 一律不入库
+config/*.yaml
+!config/example.yaml
+!config/mock.yaml
+
+# ---------- IDE ----------
+.idea/
+.vscode/

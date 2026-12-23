@@ -1,0 +1,29 @@
+# 离线 mock 环境：不连接任何真实平台、不启动浏览器。
+#
+# 登录态 / 应用创建与删除 / IDE 导入权限 / DEV·PROD 发布 / 制品可达性探测，
+# 全部由 mocks/ 下的内存模拟实现（mocks/platform.py + mocks/services.py）完成，
+# 用于本地验证框架与用例逻辑，也可在 CI 上作为零依赖冒烟。
+mock: true
+
+# 仅用于通过配置预检的占位值，mock 模式下不会被真正访问
+base_url: "http://mock.local"
+
+credentials:
+  username: "mock_user"
+  password: "mock_password"
+
+platform_url:
+  ide_version: "4.0.0"
+  app_list_url: /dashboard/achievement/applist
+  assets_url: /dashboard/market/assetscenter/list
+  login_url: /login
+
+# mock 模式下所有等待都即时返回，这里保留字段结构便于对照
+timeouts:
+  delete_api_timeout: 5
+  delete_list_polls: 1
+  delete_list_interval: 0
+  delete_accept_timeout: 1
+  artifact_probe_timeout: 1
+
+blocked_hosts: []

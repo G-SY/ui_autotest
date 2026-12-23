@@ -1,0 +1,40 @@
+# 环境配置模板：复制为 config/<env>.yaml（如 test.yaml）后填写。
+# 真实配置含凭证，已被 .gitignore 忽略，不要提交。
+#
+# 离线 mock 模式不需要本文件：直接 pytest --env=mock（配置见 config/mock.yaml）。
+base_url: "https://your-env.example.test"
+
+# 设为 true（或使用 --env=mock）时走 mocks/ 下的内存模拟，不连真实环境、不启动浏览器
+mock: false
+
+credentials:
+  # 可被环境变量 TEST_USERNAME / TEST_PASSWORD 覆盖
+  username: "your-env-admin"
+  password: "******"
+
+platform_url:
+  ide_version: "4.1.0"            # 3.14 / V4.1.0 均可，内部会归一化；进入 IDE 时会与实际版本比对，不一致只告警
+  app_list_url: /dashboard/achievement/applist
+  login_url: /login
+
+# 可选：各处等待时长（秒），不填使用默认值
+timeouts:
+  delete_api_timeout: 600         # --strict-cleanup 时等待删除接口返回的最长时间（服务端同步清理，实测 5~14 分钟）
+  delete_list_polls: 6            # 接口超时后轮询应用列表的次数
+  delete_list_interval: 30        # 轮询间隔
+  delete_accept_timeout: 30       # 默认模式下确认服务端已受理删除请求（status=DELETING）的最长时间
+  artifact_probe_timeout: 30      # 发布后探测制品访问地址的单次超时
+
+# 可选：屏蔽与被测功能无关的第三方请求（减少网络抖动、加速 networkidle），匹配 URL 子串
+blocked_hosts:
+  - "third-party-chat.example.com"
+  - "static-cdn.example.com"
+
+# 可选：应用创建时需要手动指定数据库才填写（AUTO 数据源可省略）
+db_config:
+  db_type: "MySQL5.7"
+  db_host: "127.0.0.1"
+  db_port: "3306"
+  db_name: "devmysql"
+  db_user: "db_user"
+  db_password: "******"
