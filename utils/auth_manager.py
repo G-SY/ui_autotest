@@ -8,7 +8,11 @@
    - 拿到锁的 worker 登录并写入 state 文件
    - 等锁的 worker 拿到锁后先重新尝试读取 state 文件（可能已被别的 worker 登录好）
 """
+
 import json
+import os
+import tempfile
+from pathlib import Path
 
 import filelock
 from playwright.sync_api import BrowserContext, Page
@@ -46,7 +50,8 @@ def _seed_local_storage(page: Page, origins: list) -> int:
         try:
             page.goto(f"{origin.get('origin')}/", wait_until="commit", timeout=30000)
             seeded += page.evaluate(
-                "items => { let n = 0; for (const [k, v] of items) { localStorage.setItem(k, v); n++; } return n; }", items
+                "items => { let n = 0; for (const [k, v] of items) { localStorage.setItem(k, v); n++; } return n; }",
+                items,
             )
         except Exception as e:
             logger.warning(f"注入 localStorage 失败，将重新登录: {e}")
@@ -90,40 +95,50 @@ def _try_validate(page: Page, validate_selector: str, validate_timeout: int) -> 
 
 def _save_state(context: BrowserContext, state_file) -> None:
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    context.storage_state(path=str(state_file))
+    # 读者无需持锁，也不会读到写入一半的状态文件。
+    with tempfile.NamedTemporaryFile(dir=state_file.parent, delete=False) as tmp:
+        temp_path = Path(tmp.name)
+    try:
+        context.storage_state(path=str(temp_path))
+        os.replace(temp_path, state_file)
+    finally:
+        temp_path.unlink(missing_ok=True)
     _mark_state_loaded(context)
     logger.info(f"登录态已保存: {state_file}")
 
 
 def ensure_authenticated(
-        page: Page,
-        context: BrowserContext,
-        login_fn,
-        *,
-        state_file,
-        lock_file,
-        validate_selector: str = "text=我的应用",
-        validate_timeout: int = 15000,
-        lock_timeout: int = 300,
+    page: Page,
+    context: BrowserContext,
+    login_fn,
+    *,
+    state_file,
+    lock_file,
+    validate_selector: str,
+    validate_timeout: int = 15000,
+    lock_timeout: int = 300,
 ) -> bool:
     """确保 context 处于登录态；返回 True 表示已有有效登录态，False 表示本次执行了登录"""
-    _apply_state_file(context, state_file, page)
-    if _try_validate(page, validate_selector, validate_timeout):
+    has_state = _apply_state_file(context, state_file, page)
+    if has_state and _try_validate(page, validate_selector, validate_timeout):
         return True
 
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock = filelock.FileLock(str(lock_file), timeout=lock_timeout)
     with lock:
         # 等锁期间可能已被其他 worker 登录
-        _apply_state_file(context, state_file, page)
-        if _try_validate(page, validate_selector, validate_timeout):
+        if (
+            not has_state
+            and _apply_state_file(context, state_file, page)
+            and _try_validate(page, validate_selector, validate_timeout)
+        ):
             return True
 
         logger.info("开始执行登录流程")
         login_fn()
-        _save_state(context, state_file)
         if not _try_validate(page, validate_selector, validate_timeout):
             raise RuntimeError(
                 f"登录后未在 {validate_timeout}ms 内检测到 {validate_selector}，请检查账号或 validate_selector"
             )
+        _save_state(context, state_file)
     return False

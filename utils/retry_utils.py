@@ -6,9 +6,9 @@
 - 用例级：整条用例重跑，代价是 setup/call/teardown 全部重来，只用于环境级偶发
 - 步骤级（本模块）：只重试单个动作，失败后刷新页面再试，避免一次加载超时重跑 10 分钟主流程
 """
+
 from typing import Callable, Optional, Tuple, Type
 
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -19,20 +19,19 @@ logger = WorkerLogger.get_logger()
 # 只重试「环境没准备好」类异常；AssertionError / RuntimeError 属于业务结果，重试只会掩盖缺陷
 DEFAULT_RETRIABLE_EXCEPTIONS: Tuple[Type[Exception], ...] = (
     PlaywrightTimeoutError,
-    PlaywrightError,
     TimeoutError,
 )
 
 
 def retry_until_success(
-        page: Page,
-        func: Callable[[Page], bool],
-        *,
-        max_retries: int = 3,
-        delay: float = 1.0,
-        error_msg: str = "操作未成功",
-        retriable_exceptions: Tuple[Type[Exception], ...] = DEFAULT_RETRIABLE_EXCEPTIONS,
-        on_retry: Optional[Callable[[Page, int], None]] = None,
+    page: Page,
+    func: Callable[[Page], bool],
+    *,
+    max_retries: int = 3,
+    delay: float = 1.0,
+    error_msg: str = "操作未成功",
+    retriable_exceptions: Tuple[Type[Exception], ...] = DEFAULT_RETRIABLE_EXCEPTIONS,
+    on_retry: Optional[Callable[[Page, int], None]] = None,
 ) -> None:
     """重试一个返回 bool 的函数，直到返回 True 或达到最大重试次数
 

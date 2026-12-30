@@ -7,6 +7,7 @@
   实测 5~14 分钟才返回；但请求一旦到达服务端就会一直删完，应用在列表中的 status 会立刻变为 DELETING。
   因此用例清理采用「异步发起 + 秒级确认受理」，不阻塞用例；真正需要确认删干净时用 wait_until_gone()。
 """
+
 import threading
 import time
 from typing import Callable, Optional
@@ -60,8 +61,18 @@ class AppApi:
 
     def list_apps(self, keyword: str = "", size: int = 100) -> list:
         """按关键字查询应用列表，返回 rows（含 name / appId / status / ideVersion 等字段）"""
-        body = self._get("/api/v1/lcpapp/listApp", {"page": 0, "size": size, "keyword": keyword, "sort": "updatedTime,desc"})
-        return (body.get("result") or {}).get("rows") or []
+        body = self._get(
+            "/api/v1/lcpapp/listApp", {"page": 0, "size": size, "keyword": keyword, "sort": "updatedTime,desc"}
+        )
+        result = body.get("result") or {}
+        if body.get("success") is False or not isinstance(result, dict):
+            raise RuntimeError("查询应用列表失败：接口返回异常")
+        rows = result.get("rows")
+        if rows is None and result.get("count") == 0:
+            return []
+        if not isinstance(rows, list):
+            raise RuntimeError("查询应用列表失败：未返回有效的 result.rows，无法判断应用是否存在")
+        return rows
 
     def find_app(self, name: str) -> Optional[dict]:
         return next((row for row in self.list_apps(name) if row.get("name") == name), None)
@@ -71,7 +82,9 @@ class AppApi:
         row = self.find_app(name)
         return STATUS_GONE if row is None else str(row.get("status") or "")
 
-    def wait_until(self, name: str, predicate: Callable[[str], bool], timeout: float = 30, interval: float = 3) -> Optional[str]:
+    def wait_until(
+        self, name: str, predicate: Callable[[str], bool], timeout: float = 30, interval: float = 3
+    ) -> Optional[str]:
         """轮询应用状态直到满足条件，返回状态；超时返回 None"""
         deadline = time.time() + timeout
         while True:
@@ -96,7 +109,7 @@ class AppApi:
         def _post():
             try:
                 resp = requests.post(url, params={"lcpAppId": app_id}, timeout=1800, **kwargs)
-                logger.info(f"删除接口返回：{label} HTTP {resp.status} {resp.text[:200]}")
+                logger.info(f"删除接口返回：{label} HTTP {resp.status_code}")
             except Exception as e:  # 进程退出时请求会被中断，服务端仍会继续删除
                 logger.debug(f"删除请求结束：{label}: {type(e).__name__}: {e}")
 
@@ -108,9 +121,12 @@ class AppApi:
         """同步删除（阻塞直到服务端返回），用于必须确认删除结果的场景"""
         try:
             resp = requests.post(
-                f"{self.base_url}/api/v1/lcpapp/delete", params={"lcpAppId": app_id}, timeout=timeout, **self._request_kwargs()
+                f"{self.base_url}/api/v1/lcpapp/delete",
+                params={"lcpAppId": app_id},
+                timeout=timeout,
+                **self._request_kwargs(),
             )
-            logger.info(f"删除接口返回：{app_name or app_id} HTTP {resp.status} {resp.text[:200]}")
+            logger.info(f"删除接口返回：{app_name or app_id} HTTP {resp.status_code}")
             return resp
         except requests.RequestException as e:
             logger.warning(f"删除接口请求异常：{app_name or app_id}: {e}")

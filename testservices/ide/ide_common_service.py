@@ -2,11 +2,14 @@
 IDE 通用服务：导航编排、就绪检查、问题数校验
 UI 元素操作在 pageobjects/ide/ide_page.py
 """
+
 from typing import Optional
 
+import allure
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from config.domain import EndType
 from pageobjects.base_page import BasePage
 from pageobjects.ide.ide_page import IDEPage
 from utils.logger_util import WorkerLogger
@@ -19,6 +22,7 @@ class IDECommonService:
     def __init__(self, page: Page):
         self.page = page
         self.ide_page = IDEPage(page)
+        self.initial_issue_count: Optional[int] = None
 
     def wait_for_ready(self) -> bool:
         """等待 IDE 加载完成（返回 bool 以兼容 retry_until_success）"""
@@ -30,12 +34,12 @@ class IDECommonService:
             logger.warning(f"IDE 加载未就绪: {str(e)[:200]}")
             return False
 
-    def goto_design_url(self, base_url: str, app_id: str, expected_version: Optional[str] = None):
+    def goto_design_url(self, base_url: str, app_id: str, expected_version: Optional[str] = None) -> None:
         """跳转到应用可视化编辑页面并等待就绪；传入 expected_version 时与实际 IDE 版本比对（不一致只告警）"""
         BasePage(self.page).goto(
             f"{base_url}/designer/app?appId={app_id}",
             timeout=30000,
-            wait_for_function=lambda p: IDECommonService(p).wait_for_ready(),
+            wait_for_function=lambda _: self.wait_for_ready(),
             max_retries=2,
             reload_on_retry=True,
         )
@@ -61,31 +65,32 @@ class IDECommonService:
         except Exception as e:
             logger.debug(f"读取 IDE 实际版本失败，跳过版本比对: {e}")
         finally:
-            self._close_about_dialog()
+            self.ide_page.close_about_dialog()
 
         expected_mm = ".".join(normalize_version(expected_version).split(".")[:2])
         actual_mm = ".".join(normalize_version(actual).split(".")[:2]) if actual else ""
         if actual_mm == expected_mm:
             logger.info(f"IDE 版本自检通过：配置 {expected_version}，实际 {actual}")
             return True
-        logger.warning(f"环境配置 ide_version={expected_version} 与实际 IDE 版本 {actual or '未知'} 不一致，请更新 config/<env>.yaml")
+        logger.warning(
+            f"环境配置 ide_version={expected_version} 与实际 IDE 版本 {actual or '未知'} 不一致，请更新 config/<env>.yaml"
+        )
         return False
 
-    def _close_about_dialog(self):
-        """关闭「关于 IDE」弹窗，避免遮挡后续操作"""
-        about = self.page.locator("xpath=//p[contains(text(), 'IDE 版本')]")
-        try:
-            if not about.is_visible():
-                return
-            self.page.keyboard.press("Escape")
-            if about.is_visible():
-                about.wait_for(state="hidden", timeout=3000)
-            logger.debug("已关闭「关于 IDE」弹窗")
-        except Exception as e:
-            logger.debug(f"关闭「关于 IDE」弹窗：{e}")
+    @allure.step("打开应用 IDE 并记录初始问题数")
+    def open_app(self, base_url: str, app_id: str, expected_version: str) -> None:
+        self.goto_design_url(base_url, app_id, expected_version)
+        self.initial_issue_count = self.ide_page.get_issue_count()
 
-    def validate_results(self, initial_issue_count: int, operate: str, expect_issue_count: int = 0):
-        """校验 IDE 左下角的问题数没有新增"""
-        new_issue_count = int(self.ide_page.get_issue_count()) - int(initial_issue_count)
-        logger.info(f"操作：{operate}，新发现 {new_issue_count} 个问题")
-        assert new_issue_count == expect_issue_count, f"{operate}，新发现 {new_issue_count} 个问题（期望 {expect_issue_count}）"
+    def available_ends(self) -> tuple[EndType, ...]:
+        return self.ide_page.frontend_ends()
+
+    @allure.step("在 IDE 添加应用端：{end}")
+    def add_end(self, end: EndType) -> None:
+        end = EndType(end)
+        if end in self.available_ends():
+            raise ValueError(f"{end.value.upper()} 端已存在")
+        self.ide_page.add_frontend(end)
+
+    def get_issue_count(self) -> int:
+        return self.ide_page.get_issue_count()

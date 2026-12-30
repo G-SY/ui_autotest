@@ -1,0 +1,35 @@
+# 不进入构建上下文/镜像的内容
+.git
+.gitignore
+.idea
+.vscode
+.dockerignore
+
+# 本地虚拟环境（依赖在镜像内重新安装，镜像里不需要 venv）
+.venv
+venv
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 运行产物（体积大且含登录态 / 截图 / 报告等敏感数据）
+logs/
+report/
+output/
+screenshots/
+traces/
+diagnostics/
+certification/
+
+# 真实环境配置（含域名/账号/密码，交付时通过挂载注入；只保留模板与 mock 配置）
+config/*.yaml
+!config/example.yaml
+!config/mock.yaml
+
+# 交付 / 离线产物
+dist/
+wheels/
+offline/
+
+# 文档
+*.md

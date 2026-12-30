@@ -2,7 +2,9 @@
 登录服务 - 负责登录流程编排
 使用 LoginPage PO 进行元素操作
 """
-from playwright.sync_api import expect, Page, Error as PlaywrightError
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
 
 from pageobjects.platform.login_page import LoginPage
 from utils.common_request_utils import wait_for_api_response
@@ -31,17 +33,10 @@ class LoginPageService:
         self.password = password
         self.login_page = LoginPage(page)
 
-    def _navigate_to_login(self):
-        """导航到登录页（commit 后等待页面渲染）"""
-        try:
-            self.page.goto(self.login_url, timeout=60000, wait_until="domcontentloaded")
-        except Exception:
-            # 慢资源阻塞时降级为 commit
-            self.page.goto(self.login_url, timeout=60000, wait_until="commit")
-        self.page.wait_for_load_state("domcontentloaded", timeout=30000)
-        expect(self.page).to_have_title("登录", timeout=30000)
+    def _navigate_to_login(self) -> None:
+        self.login_page.open(self.login_url)
 
-    def _do_login(self):
+    def _do_login(self) -> bool:
         """执行单次登录操作"""
         self.login_page.wait_for_login_form()
         self.login_page.fill_account(self.username)
@@ -69,7 +64,7 @@ class LoginPageService:
             self.logger.error(f"登录失败，失败原因为{reason}")
             raise LoginError(f"登录失败，失败原因为{reason}")
 
-    def load_and_authenticate(self):
+    def load_and_authenticate(self) -> None:
         """登录流程（含重试）
 
         只对环境类问题（页面超时、Playwright 异常）重试；
@@ -84,30 +79,17 @@ class LoginPageService:
             except (TimeoutError, PlaywrightError) as e:
                 last_error = e
                 if attempt < self.MAX_LOGIN_RETRIES:
-                    self.logger.warning(
-                        f"登录尝试 {attempt}/{self.MAX_LOGIN_RETRIES} 失败: {e}，重试中..."
-                    )
+                    self.logger.warning(f"登录尝试 {attempt}/{self.MAX_LOGIN_RETRIES} 失败: {e}，重试中...")
                 else:
-                    self.logger.error(
-                        f"登录尝试 {attempt}/{self.MAX_LOGIN_RETRIES} 失败: {e}"
-                    )
+                    self.logger.error(f"登录尝试 {attempt}/{self.MAX_LOGIN_RETRIES} 失败: {e}")
 
-        raise RuntimeError(
-            f"登录在 {self.MAX_LOGIN_RETRIES} 次重试后仍然失败"
-        ) from last_error
+        raise RuntimeError(f"登录在 {self.MAX_LOGIN_RETRIES} 次重试后仍然失败") from last_error
 
     @staticmethod
-    def close_announcement(page: Page):
+    def close_announcement(page: Page) -> bool:
         """关闭登录后可能出现的公告弹窗（兜底处理，不影响主流程）"""
         try:
-            login_page = LoginPage(page)
-            if page.get_by_text("公告").count() > 0:
-                know_btn = page.get_by_text("知道了", exact=True)
-                if know_btn.count() > 0:
-                    know_btn.click()
-                    logger.debug("已关闭公告弹窗")
-                    return True
-            return login_page.close_dialog_if_present("text=知道了")
+            return LoginPage(page).close_announcement()
         except Exception:
             logger.debug("关闭公告弹窗时出现异常，忽略")
             return False

@@ -11,18 +11,23 @@ mock 服务层：与 testservices 中真实实现接口一致的内存实现
 
 用例层与 fixture 只依赖接口，因此同一套用例既能在真实环境跑，也能在 --env=mock 下离线跑通。
 """
+
 import time
 
+from config.domain import DeploymentType, EndType
 from mocks.platform import get_platform
-from testservices.platform.app_api import STATUS_DELETING, STATUS_GONE
+from testservices.ide.auth_service import DEFAULT_TEMPLATE, AuthService
+from testservices.ide.deployment_service import DeploymentService
+from testservices.ide.ide_common_service import IDECommonService
+from testservices.platform.app_api import STATUS_GONE
 from testservices.platform.app_service import AppService
-from utils.enum_utils import DeploymentType
 from utils.logger_util import WorkerLogger
 
 logger = WorkerLogger.get_logger()
 
 
 # ============ 登录 ============
+
 
 class MockLoginPageService:
     def __init__(self, page, login_url: str, username: str, password: str):
@@ -42,6 +47,7 @@ class MockLoginPageService:
 
 
 # ============ 应用接口 ============
+
 
 class MockAppApi:
     """替代 AppApi：应用列表 / 状态 / 删除全部走内存状态"""
@@ -84,6 +90,7 @@ class MockAppApi:
 
 # ============ 应用服务 ============
 
+
 class MockAppService:
     """替代 AppService：创建 / 删除应用均为内存操作"""
 
@@ -113,6 +120,7 @@ class MockAppService:
 
 # ============ IDE ============
 
+
 class _MockIDEPage:
     """替代 pageobjects.ide.ide_page.IDEPage 中被用例直接用到的方法"""
 
@@ -122,13 +130,22 @@ class _MockIDEPage:
     def get_issue_count(self) -> int:
         return self.platform.issue_count
 
+    def frontend_ends(self) -> tuple[EndType, ...]:
+        return self.platform.current_app["ends"]
 
-class MockIDECommonService:
+
+class MockIDECommonService(IDECommonService):
     def __init__(self, page, env_config=None):
         self.page = page
         self.env_config = env_config
         self.platform = get_platform()
         self.ide_page = _MockIDEPage()
+        self.initial_issue_count = None
+
+    def add_end(self, end: EndType) -> None:
+        if end in self.available_ends():
+            raise ValueError("端已存在")
+        self.platform.current_app["ends"] += (EndType(end),)
 
     def wait_for_ready(self) -> bool:
         return True
@@ -151,50 +168,50 @@ class MockIDECommonService:
         logger.info(f"[MOCK] IDE 版本自检通过：配置 {expected_version}")
         return True
 
-    def validate_results(self, initial_issue_count: int, operate: str, expect_issue_count: int = 0):
-        new_issue_count = int(self.ide_page.get_issue_count()) - int(initial_issue_count)
-        logger.info(f"[MOCK] 操作：{operate}，新发现 {new_issue_count} 个问题")
-        assert new_issue_count == expect_issue_count, f"{operate}，新发现 {new_issue_count} 个问题（期望 {expect_issue_count}）"
-
 
 # ============ 权限模块 ============
 
-DEFAULT_TEMPLATE = "系统默认权限模板"
 
-
-class MockAuthService:
+class MockAuthService(AuthService):
     def __init__(self, page, env_config=None):
         self.page = page
         self.env_config = env_config
         self.platform = get_platform()
+        self.ide_page = _MockIDEPage()
 
     def import_auth_template(self, template_name: str = DEFAULT_TEMPLATE):
+        if EndType.PC not in self.platform.current_app["ends"]:
+            raise ValueError("导入权限模块需要 PC 端")
+        self.template_name = template_name
         self.platform.import_auth_template(template_name)
-        return self
+        return "导入成功"
 
-    def verify_auth_module_imported(self):
-        assert self.platform.auth_templates, "[MOCK] 权限模板尚未导入"
-        logger.info("[MOCK] 权限模块已生效")
-        return self
+    def has_permission_entry(self) -> bool:
+        return getattr(self, "template_name", None) in self.platform.auth_templates
 
 
 # ============ 发布 ============
 
-class MockDeploymentService:
-    def __init__(self, page, env_config=None):
-        self.page = page
-        self.env_config = env_config
+
+class MockDeploymentService(DeploymentService):
+    browser_enabled = False
+
+    def __init__(self, page, env_config=None, *, ide=None):
+        super().__init__(page, env_config, ide=ide or MockIDECommonService(page, env_config))
         self.platform = get_platform()
 
     def signal_app_deploy(
-            self,
-            env: str,
-            db_type=None,
-            issue_count=None,
-            deployment_type: DeploymentType = DeploymentType.DEV,
-            db_name=None,
-            deployment_spec=None,
-            duplicate_num=None,
+        self,
+        env: str,
+        db_type=None,
+        issue_count=None,
+        deployment_type: DeploymentType = DeploymentType.DEV,
+        db_name=None,
+        deployment_spec=None,
+        duplicate_num=None,
+        *,
+        selected=(EndType.PC,),
+        multi=False,
     ) -> dict:
         current = self.platform.current_app
         if not current:
@@ -204,14 +221,40 @@ class MockDeploymentService:
             app_id = current["appId"]
             app_identification = current.get("identification") or current["name"]
 
-        stage = "dev" if deployment_type == DeploymentType.DEV else "prod"
-        return self.platform.deploy(_AppRef, stage, env)
+        stage = DeploymentType(deployment_type).value
+        return self.platform.deploy(_AppRef, stage, env, selected)
 
-    def check_artifact_reachable(self, info: dict, attempts: int = 6, interval: int = 10, timeout: int = 30000) -> tuple:
-        url = (info or {}).get("product_pc_url")
+    def check_artifact_reachable(
+        self, info: dict, attempts: int = 6, interval: int = 10, timeout: int = 30000, *, end=EndType.PC
+    ) -> tuple:
+        url = (info or {}).get(f"product_{end.value}_url")
         if not url:
-            return False, "未生成 PC 端访问地址"
+            return False, f"未生成 {end.value.upper()} 端访问地址"
         return self.platform.probe_artifact(url)
 
     def close_result_dialog(self):
         return self
+
+
+class MockEntityService:
+    """只验证实体场景的操作顺序，真实主键展示由浏览器验证。"""
+
+    def __init__(self):
+        self.entities = {}
+
+    def create(self, name: str) -> None:
+        if name in self.entities:
+            raise ValueError(f"实体 {name} 已存在")
+        self.entities[name] = {"id": "id 主键 自动生成"}
+
+    def exists(self, name: str) -> bool:
+        return name in self.entities
+
+    def get_field_text(self, name: str, field: str) -> str:
+        return self.entities[name][field]
+
+    def delete(self, name: str) -> None:
+        del self.entities[name]
+
+    def is_removed(self, name: str) -> bool:
+        return name not in self.entities

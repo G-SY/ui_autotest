@@ -6,6 +6,7 @@ lctp 结果上报（可选，公司内部集成）
 并设置环境变量 RESULT_REPORT_AK / RESULT_REPORT_SK / LCTP_BASE_URL（预检会校验，仓库内不硬编码任何上报地址）。
 上报失败只记录 warning，绝不影响用例结果。
 """
+
 import os
 
 import requests
@@ -20,6 +21,7 @@ _STATUS_MAP = {
     "flaky_passed": ExecuteResult.UNSTABLE.value,
     "failed": ExecuteResult.FAIL.value,
     "broken": ExecuteResult.FAIL.value,
+    "error": ExecuteResult.FAIL.value,
 }
 CASE_TYPE_MAPPING = {
     "测试环境": "test",
@@ -40,8 +42,9 @@ class ResultReporter:
     def enabled(self) -> bool:
         return bool(self.ak and self.sk and self.base_url)
 
-    def report_result(self, *, case_title, module, owner, status, error_msg="", duration=0.0, env="",
-                      execute_env="", build_id=""):
+    def report_result(
+        self, *, case_title, module, owner, status, error_msg="", duration=0.0, env="", execute_env="", build_id=""
+    ):
         if not self.enabled:
             return
         payload = {

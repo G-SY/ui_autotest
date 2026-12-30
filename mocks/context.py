@@ -4,9 +4,9 @@ mock 模式的浏览器替身：MockBrowserContext / MockPage / MockRequest
 只实现框架与用例真正用到的最小接口（new_page / goto / url / close /
 request.get / storage_state / cookies / on），不启动浏览器、不访问网络。
 """
-from utils.logger_util import WorkerLogger
 
 from mocks.platform import get_platform
+from utils.logger_util import WorkerLogger
 
 logger = WorkerLogger.get_logger()
 

@@ -7,9 +7,11 @@
 - 行为对上层透明：mocks/services.py 提供的类与 testservices 中的真实实现接口一致，
   用例层不感知 mock 与真实环境的差异
 """
+
 import threading
 from typing import Optional
 
+from config.domain import EndType
 from utils.logger_util import WorkerLogger
 
 logger = WorkerLogger.get_logger()
@@ -30,9 +32,9 @@ class MockPlatform:
         with self._lock:
             self.authenticated = False
             self.login_count = 0
-            self.apps: dict = {}          # appId -> {"appId", "name", "status", "ideVersion"}
-            self.deployments: list = []   # 发布记录
-            self.artifacts: dict = {}     # 制品地址 -> True（被发布过即可达）
+            self.apps: dict = {}  # appId -> {"appId", "name", "status", "ideVersion"}
+            self.deployments: list = []  # 发布记录
+            self.artifacts: dict = {}  # 制品地址 -> True（被发布过即可达）
             self.auth_templates: set = set()
             self.issue_count = 0
             self.current_app: Optional[dict] = None
@@ -56,6 +58,7 @@ class MockPlatform:
                 "appId": app_id,
                 "name": app.app_name,
                 "identification": app.app_identification,
+                "ends": EndType.for_app(app.app_type),
                 "status": STATUS_ACTIVE,
                 "ideVersion": "",
             }
@@ -95,18 +98,21 @@ class MockPlatform:
 
     # ---------- 发布 / 制品 ----------
 
-    def deploy(self, app, stage: str, env: str = "") -> dict:
+    def deploy(self, app, stage: str, env: str = "", selected=(EndType.PC,)) -> dict:
         identification = getattr(app, "app_identification", None) or "mock-app"
         url = f"http://mock-artifact.local/{env or 'mock'}/{stage}/{identification}"
         info = {
-            "product_pc_url": url,
-            "product_h5_url": None,
+            "product_pc_url": url if EndType.PC in selected else None,
+            "product_h5_url": url + "/m" if EndType.H5 in selected else None,
             "user_account": f"MOCKACC-{identification}",
             "user_password": "mock_password",
         }
         with self._lock:
-            self.artifacts[url] = True
-            self.deployments.append({"app_id": getattr(app, "app_id", None), "stage": stage, "url": url})
+            for end in selected:
+                self.artifacts[info[f"product_{end.value}_url"]] = True
+            self.deployments.append(
+                {"app_id": getattr(app, "app_id", None), "stage": stage, "ends": selected, "url": url}
+            )
         logger.info(f"[MOCK] {stage} 发布完成：{url}")
         return info
 

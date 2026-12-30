@@ -17,6 +17,14 @@ platform_url:
   app_list_url: /dashboard/achievement/applist
   login_url: /login
 
+# 默认空白应用的业务首屏。自定义模板可覆盖路径、标题和唯一可见文本。
+# artifact_pc_expected_path: /dashboard
+# artifact_pc_expected_title: "总览页-{app_name}"
+# artifact_pc_expected_text: "顶部导航一"
+# artifact_h5_expected_path: /m/index
+# artifact_h5_expected_title: "首页-{app_name}"
+# artifact_h5_expected_text: "智能开发平台"
+
 # 可选：各处等待时长（秒），不填使用默认值
 timeouts:
   delete_api_timeout: 600         # --strict-cleanup 时等待删除接口返回的最长时间（服务端同步清理，实测 5~14 分钟）

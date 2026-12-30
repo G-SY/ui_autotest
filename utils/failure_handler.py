@@ -12,6 +12,8 @@
     handler.stop_chunk()                    # 用例通过时丢弃 chunk
     handler.stop_tracing()                  # context 关闭前
 """
+
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -21,7 +23,7 @@ import allure
 from playwright.sync_api import BrowserContext, ConsoleMessage, Page
 
 from utils.logger_util import WorkerLogger
-from utils.paths import DIAGNOSTICS_DIR, SCREENSHOTS_DIR, TRACES_DIR, relpath
+from utils.paths import relpath
 
 logger = WorkerLogger.get_logger()
 
@@ -40,8 +42,9 @@ def resolve_worker_id(config) -> str:
 
 
 class FailureHandler:
-    def __init__(self, context: BrowserContext, config=None):
+    def __init__(self, context: BrowserContext, config):
         self.context = context
+        self.run_dir = config._run_dir
         self.config = config
         self.worker_id = resolve_worker_id(config)
         self._chunk_active = False
@@ -50,7 +53,9 @@ class FailureHandler:
         self._failed_requests: list = []
         # 被框架主动屏蔽（context.route abort）的第三方请求不是失败现场，不进诊断
         env_config = getattr(config, "_env_config", None)
-        self._blocked_hosts = tuple(str(h) for h in (env_config.get("blocked_hosts", []) or [])) if env_config is not None else ()
+        self._blocked_hosts = (
+            tuple(str(h) for h in (env_config.get("blocked_hosts", []) or [])) if env_config is not None else ()
+        )
         context.on("page", self._attach_page)
 
     # ---------- 页面事件 ----------
@@ -84,7 +89,7 @@ class FailureHandler:
         kwargs.setdefault("snapshots", True)
         kwargs.setdefault("sources", False)
         try:
-            TRACES_DIR.mkdir(parents=True, exist_ok=True)
+            (self.run_dir / "traces").mkdir(parents=True, exist_ok=True)
             self.context.tracing.start(**kwargs)
         except Exception as e:
             logger.warning(f"启动 tracing 失败: {e}")
@@ -117,7 +122,7 @@ class FailureHandler:
         self._chunk_active = False
         try:
             if name:
-                path = self._artifact_path(TRACES_DIR, name, ".zip")
+                path = self._artifact_path(self.run_dir / "traces", name, ".zip")
                 self.context.tracing.stop_chunk(path=str(path))
                 logger.info(f"trace 已导出: {relpath(path)}")
             else:
@@ -127,14 +132,16 @@ class FailureHandler:
 
     def stop_chunk_on_failure(self, name: str) -> Optional[str]:
         self.stop_chunk(name)
-        path = self._artifact_path(TRACES_DIR, name, ".zip")
+        path = self._artifact_path(self.run_dir / "traces", name, ".zip")
         return str(path) if path.exists() else None
 
     # ---------- 产物 ----------
 
     @staticmethod
     def _safe_name(name: str) -> str:
-        return re.sub(r"[^\w\-.]+", "_", name)[-160:]
+        digest = hashlib.sha256(name.encode()).hexdigest()[:16]
+        label = re.sub(r"[^\w\-.]+", "_", name)[-60:]
+        return f"{label}_{digest}"
 
     def _artifact_path(self, folder, name: str, suffix: str):
         folder.mkdir(parents=True, exist_ok=True)
@@ -148,7 +155,7 @@ class FailureHandler:
             return []
         paths = []
         for idx, page in enumerate(pages):
-            path = self._artifact_path(SCREENSHOTS_DIR, name if idx == 0 else f"{name}-page{idx}", ".png")
+            path = self._artifact_path(self.run_dir / "screenshots", name if idx == 0 else f"{name}-page{idx}", ".png")
             try:
                 page.screenshot(path=str(path), full_page=True, timeout=15000)
                 logger.info(f"失败截图: {relpath(path)}")
@@ -177,7 +184,7 @@ class FailureHandler:
             "console_errors": self._console_errors[-50:],
             "failed_requests": self._failed_requests[-30:],
         }
-        path = self._artifact_path(DIAGNOSTICS_DIR, name, ".json")
+        path = self._artifact_path(self.run_dir / "diagnostics", name, ".json")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -195,7 +202,9 @@ class FailureHandler:
         shots = self.take_screenshots(name)
         artifacts["screenshot"] = shots[0] if shots else None
         for idx, shot in enumerate(shots):
-            allure.attach.file(shot, name="失败截图" if idx == 0 else f"失败截图-页面{idx}", attachment_type=allure.attachment_type.PNG)
+            allure.attach.file(
+                shot, name="失败截图" if idx == 0 else f"失败截图-页面{idx}", attachment_type=allure.attachment_type.PNG
+            )
 
         if call is not None and getattr(call, "excinfo", None) is not None:
             exc_text = f"{call.excinfo.typename}: {call.excinfo.value}"[:4000]
@@ -203,7 +212,10 @@ class FailureHandler:
             tb = getattr(call.excinfo, "tb", None)
             if tb:
                 import traceback
-                allure.attach("".join(traceback.format_tb(tb))[-8000:], name="堆栈", attachment_type=allure.attachment_type.TEXT)
+
+                allure.attach(
+                    "".join(traceback.format_tb(tb))[-8000:], name="堆栈", attachment_type=allure.attachment_type.TEXT
+                )
 
         diag = self.collect_diagnostics(name)
         artifacts["diagnostics"] = diag
@@ -214,12 +226,12 @@ class FailureHandler:
         if trace_file:
             allure.attach.file(trace_file, name="trace（用 playwright show-trace 查看）", attachment_type=_zip_type)
 
-        # 失败后重新开一个 chunk，保证后续用例/teardown 仍可被追踪
-        self.start_chunk(f"{name}-after-failure")
+        if getattr(call, "when", None) != "teardown":
+            self.start_chunk(f"{name}-after-failure")
         return artifacts
 
 
-def get_or_create_handler(context: BrowserContext, config=None) -> FailureHandler:
+def get_or_create_handler(context: BrowserContext, config) -> FailureHandler:
     global _last_handler
     handler = _handlers.get(id(context))
     if handler is None:

@@ -4,35 +4,36 @@
 职责划分：
 - 数据工厂：make_app_config（DR5 随机后缀命名）
 - Dashboard 导航：goto_dashboard / is_card_view / query_by_name
-- 创建：create_app（空白应用 → popup → 解析 appId）
+- 创建：create_app（空白应用 → 创建响应 → 端配置完成）
 - 删除：delete_app（导航 → 删除 → 确认 → 等待成功提示）
 """
+
 import time
 from typing import Optional
-from urllib.parse import parse_qs, urlparse
 
 from packaging.version import Version
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import Page
+from playwright.sync_api import Page, Response
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from pydantic import BaseModel
 
+from config.domain import AppType, ComponentType, EndType
 from config.settings import EnvironmentConfig
-from pageobjects.base_page import BasePage
 from pageobjects.platform.dashboard_page import DashboardPage
-from testservices.ide.ide_common_service import IDECommonService
+from testservices.platform.app_api import STATUS_DELETE_FAILED, STATUS_DELETING, STATUS_GONE, AppApi
 from utils.common_request_utils import wait_for_api_response
-from utils.enum_utils import AppType, ComponentType
 from utils.logger_util import WorkerLogger
-from utils.random_utils import get_tem_app_name
-from utils.retry_utils import retry_until_success
+from utils.random_utils import generate_random_string_lowercase
 
 logger = WorkerLogger.get_logger()
 
 
 # ============ 数据模型 ============
 
+
 class DatabaseConfig(BaseModel):
     """手动指定数据库时才填写；AUTO 数据源留空"""
+
     dev_link: Optional[str] = None
     dev_name: Optional[str] = None
     pro_link: Optional[str] = None
@@ -53,6 +54,7 @@ class AppConfig(BaseModel):
 
 # ============ 应用服务 ============
 
+
 class AppService:
     def __init__(self, page: Page, env_config: EnvironmentConfig):
         self.page = page
@@ -62,10 +64,10 @@ class AppService:
     # ---------- 数据工厂 ----------
 
     @staticmethod
-    def make_app_config(prefix: str = "uicore",
-                        component_type: ComponentType = ComponentType.VUE3,
-                        app_type: AppType = AppType.PC) -> AppConfig:
-        name = get_tem_app_name(prefix)
+    def make_app_config(
+        prefix: str = "uicore", component_type: ComponentType = ComponentType.VUE3, app_type: AppType = AppType.PC
+    ) -> AppConfig:
+        name = prefix + generate_random_string_lowercase(3)
         return AppConfig(
             app_type=app_type,
             app_name=name,
@@ -89,14 +91,8 @@ class AppService:
 
     # ---------- Dashboard 导航 ----------
 
-    def goto_dashboard(self):
-        BasePage(self.page).goto(
-            self.env_config.app_list_full_url,
-            timeout=30000,
-            wait_for_selector="text=我的应用",
-            max_retries=2,
-            reload_on_retry=True,
-        )
+    def goto_dashboard(self) -> None:
+        self.dashboard_page.open(self.env_config.app_list_full_url)
 
     def is_card_view(self) -> bool:
         return self.dashboard_page.is_card_view()
@@ -116,25 +112,27 @@ class AppService:
             self.dashboard_page.click_create_app()
             self.dashboard_page.click_create_blank_app()
             self._fill_all_fields(app)
-            app_id = self._submit_creation(app.app_name)
-            app.app_id = app_id
+            app_id = self._submit_creation(app)
             logger.info(f"应用创建成功：{app.app_name} app_id={app_id}")
             return app_id
         except Exception as e:
             logger.error(f"应用创建失败: {app.app_name}: {e}")
             raise
 
-    def _fill_all_fields(self, app: AppConfig):
-        self.dashboard_page.set_app_type(app.app_type)
+    def _fill_all_fields(self, app: AppConfig) -> None:
+        ends = EndType.for_app(app.app_type)
+        for end in sorted(EndType, key=lambda e: e not in ends):
+            self.dashboard_page.set_frontend_checked(end, end in ends)
         self.dashboard_page.fill_app_name(app.app_name)
         self.dashboard_page.fill_app_identification(app.app_identification)
         self.dashboard_page.fill_app_description(app.app_description)
         if app.update_app_version:
             self.dashboard_page.toggle_default_version()
-        self.dashboard_page.set_component_type(app.component_type, app.app_type)
+        if EndType.PC in ends and app.component_type != ComponentType.VUE3:
+            self.dashboard_page.select_component(app.component_type.value)
         self._configure_database(app.database)
 
-    def _configure_database(self, db: DatabaseConfig):
+    def _configure_database(self, db: DatabaseConfig) -> None:
         if Version(self.env_config.ide_version) > Version("3.14.0"):
             logger.info(f"IDE 版本 {self.env_config.ide_version} > 3.14.0，跳过数据库配置")
             return
@@ -145,51 +143,42 @@ class AppService:
             self.dashboard_page.toggle_production_env()
             self.dashboard_page.configure_env_database(db.dev_link, db.dev_name, is_dev=True)
 
-    def _submit_creation(self, app_name: str) -> str:
-        """提交创建：等待 popup → IDE 就绪 → 解析 appId；失败时尝试恢复"""
-        popup = None
-        try:
-            with self.page.expect_popup(timeout=60000) as popup_info:
-                self.dashboard_page.click_create_button()
-            popup = popup_info.value
-            logger.info(f"创建后弹出的 IDE 页面：{popup.url}")
-            retry_until_success(popup, lambda p: IDECommonService(p).wait_for_ready(), error_msg="进入 IDE 可视化页面")
-            return self._extract_app_id(popup.url)
-        except (TimeoutError, RuntimeError, AssertionError, PlaywrightError) as e:
-            logger.warning(f"创建后进入 IDE 失败: {e}，尝试恢复")
-            if popup is None:
-                raise RuntimeError("创建后弹窗页面未打开，无法恢复") from e
-            return self._recover_app_id(popup, app_name)
-        finally:
-            if popup is not None:
-                popup.close()
-
     @staticmethod
-    def _extract_app_id(url: str) -> str:
-        app_id = parse_qs(urlparse(url).query).get("appId", [None])[0]
-        if not app_id:
-            raise RuntimeError(f"无法从 URL 解析 appId: {url}")
-        return app_id
-
-    def _recover_app_id(self, popup: Page, app_name: str) -> str:
-        url = popup.url
-        if "/dashboard/achievement/applist" not in url:
-            app_id = self._extract_app_id(url)
-            logger.info(f"从弹窗 URL 恢复 app_id={app_id}")
-            return app_id
-
-        logger.warning("弹窗落在应用列表页，搜索应用后重新进入可视化开发")
-        self.dashboard_page.search_app(app_name)
-        designer = self.dashboard_page.click_design_app_button(self.is_card_view(), app_name)
+    def _creation_result(response: Response, stage: str):
+        if not response.ok:
+            raise RuntimeError(f"{stage}失败：HTTP {response.status}")
         try:
-            retry_until_success(designer, lambda p: IDECommonService(p).wait_for_ready(), error_msg="进入 IDE 可视化页面")
-            return self._extract_app_id(designer.url)
-        finally:
-            designer.close()
+            body = response.json()
+        except (ValueError, PlaywrightError) as exc:
+            raise RuntimeError(f"{stage}未返回有效 JSON") from exc
+        if not isinstance(body, dict) or body.get("success") is not True:
+            message = body.get("msg") if isinstance(body, dict) else "响应格式异常"
+            raise RuntimeError(f"{stage}失败：{str(message)[:200]}")
+        return body.get("result")
+
+    def _submit_creation(self, app: AppConfig) -> str:
+        """仅提交一次。IDE 由 opened_ide 独立打开，不依赖浏览器是否允许弹窗。"""
+        stage = "创建应用"
+        try:
+            with self.dashboard_page.creation_events() as configs:
+                created = self.dashboard_page.submit_creation(app.app_name)
+                app_id = self._creation_result(created, stage)
+                if not isinstance(app_id, str) or not app_id.strip():
+                    raise RuntimeError("创建应用响应缺少有效 appId")
+                # 先记录本次创建返回的 ID，后续配置失败时仍可核对并回收。
+                app.app_id = app_id
+                stage = "配置应用端"
+                configured = self.dashboard_page.wait_for_configuration(app_id, configs)
+                self._creation_result(configured, stage)
+                return app_id
+        except PlaywrightTimeoutError as exc:
+            raise RuntimeError(f"{stage}超时：{app.app_name}，未重复提交，请核对创建结果") from exc
 
     # ---------- 删除 ----------
 
-    def delete_app(self, app: AppConfig, api_timeout: int = 600000, list_polls: int = 6, poll_interval: int = 30):
+    def delete_app(
+        self, app: AppConfig, api_timeout: int = 600000, list_polls: int = 6, poll_interval: int = 30
+    ) -> None:
         """导航到应用中心并删除应用
 
         删除接口 POST /api/v1/lcpapp/delete 在服务端同步清理资源（已发布应用还要先停止 DEV/PROD 环境），
@@ -214,7 +203,9 @@ class AppService:
                 lambda url: "lcpapp/delete" in url,
                 timeout=api_timeout,
             )
-            logger.info(f"删除接口已返回（HTTP {response.status}，耗时 {time.time() - start:.1f}s），查询应用列表确认删除结果")
+            logger.info(
+                f"删除接口已返回（HTTP {response.status}，耗时 {time.time() - start:.1f}s），查询应用列表确认删除结果"
+            )
             self._warn_if_delete_failed(response)
         except PlaywrightError as e:
             logger.warning(
@@ -228,7 +219,7 @@ class AppService:
                 return
             logger.info(f"应用 {app.app_name} 仍在列表中（第 {i + 1}/{list_polls} 次检查），{poll_interval}s 后重查")
             time.sleep(poll_interval)  # lint: allow time-sleep —— 轮询应用列表的间隔
-        raise AssertionError(f"应用 {app.app_name} 删除后仍存在于应用列表，请检查删除接口是否正常")
+        raise RuntimeError(f"应用 {app.app_name} 清理超时，应用列表仍存在该应用")
 
     @staticmethod
     def _warn_if_delete_failed(response):
@@ -243,3 +234,66 @@ class AppService:
     def app_exists(self, app_name: str) -> bool:
         self.goto_dashboard()
         return self.query_by_name(app_name) > 0
+
+
+class AppLifecycle:
+    """管理临时应用所有权。删除请求一旦发出，确认超时也不重复提交。"""
+
+    def __init__(self, service: AppService, api: AppApi, env: EnvironmentConfig):
+        self.service = service
+        self.api = api
+        self.env = env
+
+    def create(self, params: dict) -> AppConfig:
+        app = self.service.make_app_config(
+            prefix=params.get("prefix", "uicore"),
+            component_type=params.get("component_type", ComponentType.VUE3),
+            app_type=params.get("app_type", AppType.PC),
+        )
+        app.database = self.service.database_from_env(self.env)
+        if self.api.find_app(app.app_name) is not None:
+            raise RuntimeError(f"应用名称已存在，停止创建：{app.app_name}")
+        self.service.goto_dashboard()
+        try:
+            self.service.create_app(app)
+        except Exception:
+            if app.app_id:
+                try:
+                    self.cleanup(app, strict=False)
+                except Exception:
+                    logger.exception(f"创建中断后的清理失败：{app.app_name}，请手动核对")
+            raise
+        if not app.app_id:
+            raise RuntimeError(f"没有取得应用 ID，需核对本次创建结果：{app.app_name}")
+        return app
+
+    def cleanup(self, app: AppConfig, *, strict: bool) -> None:
+        try:
+            self._cleanup(app, strict)
+        except Exception:
+            logger.error(f"未确认清理结果，请核对应用 {app.app_name}（{app.app_id}），不要重复提交删除")
+            raise
+
+    def _cleanup(self, app: AppConfig, strict: bool) -> None:
+        row = self.api.find_app(app.app_name)
+        if not app.app_id or not row or row.get("appId") != app.app_id:
+            raise RuntimeError("无法确认本次应用的名称和 ID，已停止自动删除")
+        deleting = row.get("status") in (STATUS_DELETING, STATUS_DELETE_FAILED)
+        if strict and not deleting:
+            self.service.delete_app(
+                app,
+                api_timeout=int(self.env.get("delete_api_timeout", 600)) * 1000,
+                list_polls=int(self.env.get("delete_list_polls", 6)),
+                poll_interval=int(self.env.get("delete_list_interval", 30)),
+            )
+            return
+        if not deleting:
+            self.api.delete_app_async(app.app_id, app.app_name)
+        timeout = float(
+            self.env.get("delete_api_timeout", 600) if strict else self.env.get("delete_accept_timeout", 30)
+        )
+        accepted = (STATUS_GONE,) if strict else (STATUS_DELETING, STATUS_GONE)
+        status = self.api.wait_until(app.app_name, lambda value: value in accepted, timeout=timeout)
+        if status is None:
+            raise RuntimeError(f"{timeout:g}s 内无法确认应用 {app.app_name} 删除状态，未重复提交")
+        logger.info(f"应用 {app.app_name} 清理状态：{status}")

@@ -4,10 +4,10 @@
 
 只保留通用的导航 / 等待能力；断言不放在这一层（断言只在 testcases 层）。
 """
-import time
-from typing import Callable, Optional
 
-from playwright.sync_api import Page
+from typing import Callable, Literal, Optional
+
+from playwright.sync_api import Locator, Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from utils.logger_util import WorkerLogger
@@ -22,6 +22,15 @@ class BasePage:
     def __init__(self, page: Page):
         self.page = page
         self.logger = logger
+
+    @staticmethod
+    def wait_for_state(locator: Locator, state: Literal["visible", "detached"], timeout: int = 15000) -> bool:
+        """只把未在限时内达到目标状态视为 False，定位冲突和页面异常继续抛出。"""
+        try:
+            locator.wait_for(state=state, timeout=timeout)
+            return True
+        except PlaywrightTimeoutError:
+            return False
 
     def goto(
         self,
@@ -67,7 +76,9 @@ class BasePage:
                 p.wait_for_selector(wait_for_selector, timeout=timeout, state="visible")
             elif wait_for_function:
                 self.logger.debug("执行自定义加载检查函数")
-                self._wait_until(p, wait_for_function, timeout)
+                # 回调使用 Playwright 自身的等待；未就绪由外层统一刷新重试。
+                if not wait_for_function(p):
+                    return False
 
             self.logger.info(f"页面加载成功（第 {attempt + 1} 次）")
             return True
@@ -85,16 +96,9 @@ class BasePage:
         )
         return self
 
-    def _wait_until(self, page: Page, condition: Callable[[Page], bool], timeout: int) -> None:
-        """按 500ms 轮询自定义加载检查函数；超时抛 TimeoutError，交给上层重试"""
-        start = time.time()
-        while time.time() - start < timeout / 1000:
-            if condition(page):
-                return
-            page.wait_for_timeout(500)
-        raise TimeoutError("自定义加载检查函数超时")
-
-    def wait_for_loading_to_disappear(self, selector: str = "[class*='loading'], .loading", timeout: int = 10000):
+    def wait_for_loading_to_disappear(
+        self, selector: str = "[class*='loading'], .loading", timeout: int = 10000
+    ) -> "BasePage":
         """等待常见 loading 消失；超时只告警（loading 可能是常驻的骨架屏）"""
         try:
             self.page.locator(selector).last.wait_for(state="hidden", timeout=timeout)

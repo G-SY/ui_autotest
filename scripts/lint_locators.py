@@ -18,6 +18,7 @@
 行尾加 `# lint: allow <rule>` 可豁免（多行语句写在语句首行或所在行均可），例如：
     time.sleep(poll_interval)  # lint: allow time-sleep —— 轮询接口状态
 """
+
 import re
 import sys
 from pathlib import Path
@@ -28,14 +29,26 @@ ALLOW_TAG = re.compile(r"#\s*lint:\s*allow\s+([a-z\-,s]+)")
 
 RULES = {
     "hashed-class": ("E1", "error", "依赖前端构建哈希类名，重新构建即失效，请改用 role / 文本 / 稳定属性"),
-    "time-sleep": ("E2", "error", "禁止 time.sleep 固定等待，请使用 expect(...).to_* / wait_for / wait_for_api_response"),
+    "time-sleep": (
+        "E2",
+        "error",
+        "禁止 time.sleep 固定等待，请使用 expect(...).to_* / wait_for / wait_for_api_response",
+    ),
     "fixed-wait": ("E3", "error", "wait_for_timeout 超过 500ms 属于固定等待，请改为事件等待"),
     "nth": ("W1", "warning", "依赖位置索引 nth(N)，DOM 顺序变化即失效，建议用 filter(has_text=...) 收窄"),
     "hash-like": ("W2", "warning", "疑似哈希后缀类名，请确认是否为稳定类名"),
     "force-click": ("W3", "warning", "click(force=True) 跳过可操作性检查，可能掩盖元素被遮挡 / 不可见的问题"),
-    "tag-filter": ("W4", "warning", "全页扫描标签再 filter(has_text)，范围大且易多匹配；优先 get_by_role / get_by_text(exact=True) 或先锁定容器"),
+    "tag-filter": (
+        "W4",
+        "warning",
+        "全页扫描标签再 filter(has_text)，范围大且易多匹配；优先 get_by_role / get_by_text(exact=True) 或先锁定容器",
+    ),
     "nth-child": ("W5", "warning", "依赖列 / 位置序号 :nth-child(N)，DOM 顺序变化即失效"),
-    "swallow": ("W6", "warning", "except Exception 后直接返回默认值，可能把页面 / 定位异常当成业务结果；只捕获 PlaywrightTimeoutError"),
+    "swallow": (
+        "W6",
+        "warning",
+        "except Exception 后直接返回默认值，可能把页面 / 定位异常当成业务结果；只捕获 PlaywrightTimeoutError",
+    ),
 }
 
 CHECKS = [
@@ -89,13 +102,19 @@ def check_file(path: Path):
             if rule in allowed:
                 continue
             code, level, msg = RULES[rule]
-            findings.append((level, f"{path.relative_to(ROOT)}:{idx + 1}: [{code} {rule}] {msg}  <-  {line.strip()[:90]}"))
+            findings.append(
+                (level, f"{path.relative_to(ROOT)}:{idx + 1}: [{code} {rule}] {msg}  <-  {line.strip()[:90]}")
+            )
         # W6 只针对 pageobjects：except Exception 紧跟 return 默认值 / pass
         if path.parts and path.parts[0] in PAGEOBJECT_DIRS and SWALLOW.search(code_only):
             nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
-            if "swallow" not in allowed_on(lines, idx) and (DEFAULT_RETURN.match(code_only.split(":", 1)[-1]) or DEFAULT_RETURN.match(nxt)):
+            if "swallow" not in allowed_on(lines, idx) and (
+                DEFAULT_RETURN.match(code_only.split(":", 1)[-1]) or DEFAULT_RETURN.match(nxt)
+            ):
                 code, level, msg = RULES["swallow"]
-                findings.append((level, f"{path.relative_to(ROOT)}:{idx + 1}: [{code} swallow] {msg}  <-  {line.strip()[:90]}"))
+                findings.append(
+                    (level, f"{path.relative_to(ROOT)}:{idx + 1}: [{code} swallow] {msg}  <-  {line.strip()[:90]}")
+                )
     return findings
 
 

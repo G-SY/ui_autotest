@@ -2,12 +2,14 @@
 日志模块 - 支持 xdist 多 worker 日志隔离
 
 - 模块级调用 logger = WorkerLogger.get_logger() 得到代理 logger
-- 代理在每次写日志时动态解析当前 worker_id，写入 logs/autotest_<worker_id>.log
+- 代理在每次写日志时动态解析当前 worker_id，写入本批次 logs/autotest_<worker_id>.log
 - propagate=False：日志只经由本模块的 handler 输出一次，不会被 pytest 的 live-log 重复捕获
 """
+
 import logging
 import os
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from utils.paths import LOGS_DIR
 
@@ -16,6 +18,19 @@ _MAX_BYTES = 50 * 1024 * 1024
 _BACKUP_COUNT = 10
 
 _initialized_loggers: dict = {}
+_log_dir = LOGS_DIR
+
+
+def configure_log_dir(path: Path) -> None:
+    """同一进程多次调用 pytest.main 时关闭上一批次的日志句柄。"""
+    global _log_dir
+    for logger in _initialized_loggers.values():
+        for handler in logger.handlers[:]:
+            logger.removeHandler(handler)
+            handler.close()
+        logger.filters.clear()
+    _initialized_loggers.clear()
+    _log_dir = path
 
 
 class _WorkerIdFilter(logging.Filter):
@@ -45,11 +60,11 @@ def _create_real_logger(worker_id: str) -> logging.Logger:
     logger.propagate = False
 
     if not logger.handlers:
-        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        _log_dir.mkdir(parents=True, exist_ok=True)
         formatter = logging.Formatter(_LOG_FORMAT)
 
         file_handler = RotatingFileHandler(
-            filename=str(LOGS_DIR / f"autotest_{worker_id}.log"),
+            filename=str(_log_dir / f"autotest_{worker_id}.log"),
             maxBytes=_MAX_BYTES,
             backupCount=_BACKUP_COUNT,
             encoding="utf-8",

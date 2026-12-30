@@ -4,6 +4,7 @@ popo 通知 / 值班查询（可选，公司内部集成）
 默认不在主流程中调用。需要的团队在 pytest_sessionfinish 中按需接入。
 配置全部通过环境变量：POPO_WEBHOOK_URL、POPO_ROBOT_TOKEN、POPO_DUTY_API
 """
+
 import os
 
 import requests

@@ -1,4 +1,5 @@
 """Playwright 网络层工具"""
+
 from typing import Any, Callable, Union
 
 from playwright.sync_api import Page, Response
@@ -9,10 +10,10 @@ logger = WorkerLogger.get_logger()
 
 
 def wait_for_api_response(
-        page: Page,
-        trigger_action: Callable[[], Any],
-        url_matcher: Union[str, Callable[[str], bool]],
-        timeout: float = 30000,
+    page: Page,
+    trigger_action: Callable[[], Any],
+    url_matcher: Union[str, Callable[[str], bool]],
+    timeout: float = 30000,
     expect_ok: bool = False,
 ) -> Response:
     """执行触发动作并等待匹配的接口响应，避免用固定 sleep 等待后台任务

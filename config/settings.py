@@ -4,9 +4,12 @@
 设计要点：
 - 加载时建立 key → section 索引；跨 section 同名 key 直接报错，而不是静默取第一个
 - mock 模式由 mock: true（或 --env=mock）开启，见 config/mock.yaml 与 mocks/
-- username / password 支持环境变量 TEST_USERNAME / TEST_PASSWORD 覆盖
+- username / password / base_url / ide_version 支持环境变量覆盖（私有化交付常用：
+  配置目录只读挂载 + 环境变量传参，见 UI_TEST_CONFIG_DIR）：
+    TEST_USERNAME / TEST_PASSWORD / TEST_BASE_URL / TEST_IDE_VERSION
 - 文件缺失、YAML 错误、关键字段缺失统一抛 ConfigError，由 framework_precheck 转成友好提示
 """
+
 from __future__ import annotations
 
 import os
@@ -30,6 +33,8 @@ class EnvironmentConfig:
     _ENV_OVERRIDES = {
         "username": ("TEST_USERNAME", "credentials"),
         "password": ("TEST_PASSWORD", "credentials"),
+        "base_url": ("TEST_BASE_URL", ""),
+        "ide_version": ("TEST_IDE_VERSION", "platform_url"),
     }
     REQUIRED_KEYS = ("base_url", "login_url", "app_list_url", "ide_version")
 
@@ -44,9 +49,7 @@ class EnvironmentConfig:
     @staticmethod
     def _load(path: Path) -> dict:
         if not path.exists():
-            raise ConfigError(
-                f"环境配置文件不存在: {path}（可复制 config/example.yaml 为 {path.name} 后填写）"
-            )
+            raise ConfigError(f"环境配置文件不存在: {path}（可复制 config/example.yaml 为 {path.name} 后填写）")
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f)
@@ -91,6 +94,10 @@ class EnvironmentConfig:
     def section(self, name: str) -> dict:
         value = self.config.get(name)
         return value if isinstance(value, dict) else {}
+
+    def report_module(self, module_path: str) -> str:
+        defaults = {"testcases/main_flow": "应用主流程"}
+        return self.section("report_modules").get(module_path, defaults.get(module_path, module_path))
 
     def missing_required(self) -> list:
         missing = []
